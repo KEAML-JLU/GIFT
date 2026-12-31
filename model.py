@@ -31,19 +31,19 @@ class GIFT(nn.Module):
                 l2 = self.GCNs_2[i](self.adj[str(i + 1) + str(i + 1)], l1)
                 temp_emb = torch.cat([F.dropout(l2, p=self.drop_out, training=self.training), self.feature['word_emb']], dim=-1)
                 output.append(temp_emb)
-                output_one.append(torch.cat([F.dropout(l1, p=self.drop_out), self.feature['word_emb']], dim=-1))
+                output_one.append(torch.cat([F.dropout(l1, p=self.drop_out, training=self.training), self.feature['word_emb']], dim=-1))
             elif i == 0:
                 l1 = self.GCNs[i](self.adj[str(i + 1) + str(i + 1)], self.feature[str(i + 1)], identity=True)
                 l2 = self.GCNs_2[i](self.adj[str(i + 1) + str(i + 1)], l1)
                 temp_emb = F.dropout(l2, p=self.drop_out, training=self.training)
                 output.append(temp_emb)
-                output_one.append(F.dropout(l1, p=self.drop_out))
+                output_one.append(F.dropout(l1, p=self.drop_out, training=self.training))
             else:
                 l1 = self.GCNs[i](self.adj[str(i + 1) + str(i + 1)], self.feature[str(i + 1)])
                 l2 = self.GCNs_2[i](self.adj[str(i + 1) + str(i + 1)], l1)
                 temp_emb = F.dropout(l2, p=self.drop_out, training=self.training)
                 output.append(temp_emb)
-                output_one.append(F.dropout(l1, p=self.drop_out))
+                output_one.append(F.dropout(l1, p=self.drop_out, training=self.training))
         refined_text_input, refined_text_input_svd = aggregate(self.adj, output, output_one, self.type_num - 1) 
         if norm:
             refined_text_input_normed = []
