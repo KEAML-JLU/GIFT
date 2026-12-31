@@ -1,3 +1,4 @@
+import copy
 import numpy as np
 import pickle as pkl
 import json
@@ -67,22 +68,12 @@ class Trainer(object):
 
 
     def train(self):
-        global_best_acc = 0
-        global_best_f1 = 0
-        global_best_epoch = 0
-        best_test_acc = 0
-        best_test_f1 = 0
-        best_valid_epoch = 0
-        best_valid_f1 = 0
-        best_valid_acc = 0
-        acc_valid = 0
-        loss_valid = 0
-        f1_valid = 0
-        acc_test = 0
-        loss_test = 0
-        f1_test = 0
-        best_acc = 0
-        best_f1 = 0
+        if self.max_epoch < 1:
+            raise ValueError("max_epoch must be positive")
+        best_state = None
+        best_valid_acc = -float("inf")
+        self.model.train()
+        self.cls.train()
         for i in range(1, self.max_epoch + 1):
             
             t=time.time()
@@ -120,43 +111,52 @@ class Trainer(object):
             aug_acc = torch.eq(torch.argmax(aug_train_scores, dim=-1), train_labels).float().mean().item()
             acc = (ori_acc+aug_acc)/2
 
-            if i%5 == 0:
+            if i % 5 == 0 or i == self.max_epoch:
+                valid_acc, valid_loss, valid_f1 = self.evaluate(self.valid_idx)
+                if valid_acc > best_valid_acc:
+                    best_valid_acc = valid_acc
+                    best_state = copy.deepcopy({
+                        "model": self.model.state_dict(),
+                        "classifier": self.cls.state_dict(),
+                    })
+                    self.selection = {
+                        "selection_metric": "valid_acc",
+                        "best_epoch": i,
+                        "best_valid_acc": valid_acc,
+                        "best_valid_f1": valid_f1,
+                    }
+                print(f"Epoch {i} train loss {loss:.4f} acc {acc:.4f} "
+                      f"valid loss {valid_loss:.4f} acc {valid_acc:.4f} "
+                      f"macro-F1 {valid_f1:.4f}")
 
-                acc_test, loss_test, f1_test = self.test(i)
-                if acc_test > global_best_acc:
-                    global_best_acc = acc_test
-                    global_best_f1 = f1_test
-                    global_best_epoch = i
+        if best_state is None:
+            raise RuntimeError("No validation checkpoint selected")
+        self.model.load_state_dict(best_state["model"])
+        self.cls.load_state_dict(best_state["classifier"])
+        print(f"Selected epoch {self.selection['best_epoch']} "
+              f"with validation accuracy {best_valid_acc:.4f}")
+        test_acc, test_loss, test_f1 = self.evaluate(self.test_idx)
+        print(f"Test loss {test_loss:.4f} acc {test_acc:.4f} macro-F1 {test_f1:.4f}")
+        return test_acc, test_f1
 
-                best_acc = global_best_acc
-                best_f1 = global_best_f1
-                best_epoch = global_best_epoch
-                
-            if i%100==0:
-                print('GLOBAL: TEST ACC', global_best_acc, 'TEST F1', global_best_f1, 'EPOCH', global_best_epoch)
-        return best_acc, best_f1
-
-    def test(self, epoch):
-        t = time.time()
-        self.model.training = False
-        self.cls.training = False
-        self.ucl.training = False
-        self.wcl.training = False
-        doc_fea, _ = self.model(0)
-        output = self.cls(doc_fea)
-
-        with torch.no_grad():
-            test_scores = output[self.test_idx]
-            test_labels = self.labels[self.test_idx]
-            loss_test = F.cross_entropy(test_scores, test_labels).item()
-            acc_test = torch.eq(torch.argmax(test_scores, dim=-1), test_labels).float().mean().item()
-            f1_test = metrics.f1_score(test_labels.detach().cpu().numpy(),torch.argmax(test_scores,-1).detach().cpu().numpy(),average='macro')
-            print('Test  loss: {:.4f} acc: {:.4f} f1: {:.4f} time: {:.4f}'.format(loss_test, acc_test, f1_test, time.time() - t))
-        self.model.training = True
-        self.cls.training = True
-        self.ucl.training = True
-        self.wcl.training = True
-        return acc_test, loss_test, f1_test   
+    @torch.no_grad()
+    def evaluate(self, idx):
+        model_training, cls_training = self.model.training, self.cls.training
+        self.model.eval()
+        self.cls.eval()
+        try:
+            doc_fea, _ = self.model(0)
+            scores = self.cls(doc_fea)[idx]
+            labels = self.labels[idx]
+            loss = F.cross_entropy(scores, labels).item()
+            pred = scores.argmax(dim=-1)
+            acc = (pred == labels).float().mean().item()
+            f1 = metrics.f1_score(labels.cpu().numpy(), pred.cpu().numpy(),
+                                  average="macro", zero_division=0)
+            return acc, loss, float(f1)
+        finally:
+            self.model.train(model_training)
+            self.cls.train(cls_training)
 
     def load_data(self):
         start = time.time()
@@ -256,16 +256,22 @@ class Trainer(object):
                     valid_idx.append(idx)
                 else:
                     test_idx.append(idx)
+        splits = [train_idx, valid_idx, test_idx]
+        if not all(splits):
+            raise ValueError("Train, validation and test splits must be non-empty")
+        if len(set().union(*splits)) != sum(map(len, splits)):
+            raise ValueError("Duplicate or overlapping split indices")
         print(len(train_idx))
         print(len(valid_idx))
         print(len(test_idx)) 
         print('data process time: {}'.format(time.time()-start))
         return adj, feature, train_idx, valid_idx, test_idx, labels, nums_node
 
-    def save(self, path=None):
-        if not path:
-            path = self.save_path
-        torch.save(self.model.state_dict(), path + './{}/save_model_new'.format(self.dataset_name))
+    def save(self, path):
+        torch.save({"model": self.model.state_dict(),
+                    "classifier": self.cls.state_dict()}, path)
 
-    def load(self):
-        self.model.load_state_dict(torch.load(self.save_path))
+    def load(self, path):
+        state = torch.load(path, map_location=self.device)
+        self.model.load_state_dict(state["model"])
+        self.cls.load_state_dict(state["classifier"])
