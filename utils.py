@@ -66,35 +66,18 @@ def set_seed(seed):
     torch.cuda.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
 
-class MyEncoder(json.JSONEncoder):
-    def default(self, obj):
-        if isinstance(obj, bytes):
-            return str(obj, encoding='utf-8')
-        return json.JSONEncoder.default(self,obj)
 
-def save_res(params, acc, f1):
-    from collections import defaultdict
-    result=defaultdict(list)
-    result[tuple([acc,f1])] = {
-                                        'seed': params.seed,
-                                        'weigh_dacay': params.weight_decay, 
-                                        'lr': params.lr,
-                                        'drop_out': params.drop_out,
-                                        'ucl_temp': params.ucl_temp,
-                                        'wcl_temp': params.wcl_temp,
-                                        'hidden': params.hidden_size,
-                                        'alpha': params.alpha,
-                                        'beta': params.beta,
-                                        'theta': params.theta,
-                                        'svd': params.svd_q
-                                        }
+def save_res(params, acc, f1, selection, train_size, valid_size, test_size):
+    result = {
+        **vars(params),
+        "device": str(params.device),
+        **selection,
+        "test_acc": acc,
+        "test_f1": f1,
+        "train_size": train_size,
+        "valid_size": valid_size,
+        "test_size": test_size,
+    }
     os.makedirs(params.save_path, exist_ok=True)
-    fname = params.save_name
-    if not os.path.isfile(fname):
-        with open(fname, mode='w') as f:
-            f.write(json.dumps({str(k): result[k] for k in result}, cls=MyEncoder, indent=4))
-            f.close()
-    else:
-        with open(fname, mode='a') as f:
-            f.write(json.dumps({str(k): result[k] for k in result}, cls=MyEncoder, indent=4))
-            f.close()
+    with open(params.save_name, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(result) + "\n")
